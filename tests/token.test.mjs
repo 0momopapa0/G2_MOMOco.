@@ -77,3 +77,21 @@ test('token requests enforce remaining session seconds and reject invalid values
   }
   assert.equal(calls, 1)
 })
+
+test('personal key requires secure same-origin transport and overrides the server key for one request', async () => {
+  const seen = []
+  const middleware = tokenMiddleware('server-secret', async (_url, options) => {
+    seen.push(options.headers.Authorization)
+    return { ok: true, json: async () => ({ api_key: 'snx_temp_personal_test' }) }
+  })
+  const host = 'g2.example.test'
+  const headers = { host, authorization: 'Bearer personal-secret', origin: 'http://' + host }
+  assert.equal((await request(middleware, { headers })).status, 400)
+  const result = await request(middleware, {
+    headers: { ...headers, origin: 'https://' + host }, socket: { encrypted: true },
+  })
+  assert.equal(result.status, 200)
+  assert.ok(!JSON.stringify(result).includes('personal-secret'))
+  assert.equal((await request(middleware)).status, 200)
+  assert.deepEqual(seen, ['Bearer personal-secret', 'Bearer server-secret'])
+})

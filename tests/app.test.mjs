@@ -44,7 +44,7 @@ async function mountApp(t, options = {}) {
   h.summarize = async (...args) => { h.aiCalls.push(args); return h.aiHandler(...args) }
   h.ui = {
     mountUi(value) { h.actions = value }, setStatus(kind, text) { h.statuses.push({ kind, text }) },
-    setTranscript() {}, setCaption() {}, setControls(...args) { h.controls = args },
+    setTranslationLanguage() {}, setTranscript() {}, setCaption() {}, setControls(...args) { h.controls = args },
     setLevel() {}, filterEnabled: () => true,
     setUsage(view) { h.usage = view }, setUsageStatus(text) { h.usageStatus = text },
     setHistory(entries, recovery, current, locked) { h.history = { entries, recovery, current, locked } },
@@ -61,7 +61,7 @@ async function mountApp(t, options = {}) {
     class Model{constructor(v){Object.assign(this,v)}}
     export {Model as TextContainerProperty,Model as TextContainerUpgrade,Model as CreateStartUpPageContainer};
     export const OsEventTypeList={CLICK_EVENT:0,DOUBLE_CLICK_EVENT:3,FOREGROUND_ENTER_EVENT:4,FOREGROUND_EXIT_EVENT:5,ABNORMAL_EXIT_EVENT:6,SYSTEM_EXIT_EVENT:7};`
-  const ui = 'const u=globalThis.__englishSttTest.ui; export const {mountUi,setStatus,setTranscript,setCaption,setControls,setLevel,filterEnabled,setSummary,setSummaryStatus,setHistory,setStorageStatus,setSessionSaved,showExport,setUsage,setUsageStatus}=u;'
+  const ui = 'const u=globalThis.__englishSttTest.ui; export const {mountUi,setStatus,setTranscript,setCaption,setControls,setLevel,filterEnabled,setSummary,setSummaryStatus,setHistory,setStorageStatus,setSessionSaved,showExport,setUsage,setUsageStatus,setTranslationLanguage}=u;'
   const output = await build({
     entryPoints: ['src/main.ts'], bundle: true, write: false, format: 'esm', platform: 'browser',
     plugins: [{ name: 'app-boundaries', setup(builder) {

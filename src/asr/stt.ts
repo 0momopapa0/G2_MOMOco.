@@ -21,10 +21,24 @@ export async function startSttStream(
   onError: (err: Error) => void,
   signal: AbortSignal,
   maxDurationSeconds?: number,
+  targetLanguage?: string,
+  personalKey?: string,
 ): Promise<SttClient> {
   const endpoint = import.meta.env?.VITE_STT_TOKEN_URL || '/api/stt-token'
   const tokenUrl = maxDurationSeconds === undefined ? endpoint : endpoint + (endpoint.includes('?') ? '&' : '?') + 'max_session_seconds=' + Math.max(1, Math.min(3600, Math.ceil(maxDurationSeconds)))
-  const response = await fetch(tokenUrl, { method: 'POST', signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]) })
+  let headers: HeadersInit | undefined
+  if (personalKey) {
+    const url = new URL(endpoint, window.location.href)
+    const trustedTransport = url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+    if (url.origin !== window.location.origin || !trustedTransport) {
+      throw new Error('앱에서 입력한 키는 같은 출처의 HTTPS 서버에서 사용할 수 있습니다. HTTP QR 테스트는 PC의 .env.local에 키를 설정하세요.')
+    }
+    headers = { Authorization: 'Bearer ' + personalKey }
+  }
+  const response = await fetch(tokenUrl, {
+    method: 'POST', headers, redirect: personalKey ? 'error' : 'follow',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+  })
   let body
   try { body = await response.json() }
   catch { throw new Error('인증 서버가 JSON을 반환하지 않았습니다. 토큰 서버 주소와 실행 상태를 확인하세요.') }
@@ -35,6 +49,16 @@ export async function startSttStream(
   signal.throwIfAborted()
   const socket = new WebSocket('wss://stt-rt.soniox.com/transcribe-websocket', ['soniox-api-key', body.api_key])
   const transcript = new Transcript()
+  const translation = targetLanguage ? new Transcript(true) : undefined
+  const publish = (message: Parameters<Transcript['accept']>[0]) => {
+    const snapshot = transcript.accept(message)
+    if (!snapshot) return
+    const translated = translation?.accept(message)
+    onSnapshot({
+      ...snapshot, finalDelta: transcript.takeFinalDelta(),
+      ...(translated && { translation: { ...translated, finalDelta: translation?.takeFinalDelta() } }),
+    })
+  }
   let intentional = false
   let failed = false
   let ready = false
@@ -88,7 +112,8 @@ export async function startSttStream(
       try {
         socket.send(JSON.stringify({
           model: 'stt-rt-v6', audio_format: 'pcm_s16le', sample_rate: 16000, num_channels: 1,
-          language_hints: ['en'], language_hints_strict: true,
+          enable_language_identification: true,
+          ...(targetLanguage && { translation: { type: 'one_way', target_language: targetLanguage } }),
           // Default semantic endpointing preserves time to revise accented speech.
           enable_endpoint_detection: true,
         }))
@@ -110,8 +135,7 @@ export async function startSttStream(
         if (!message || typeof message !== 'object') throw new Error('Invalid response')
         if (intentional) {
           if (deliverFinal && ready && !message.error_code) {
-            const snapshot = transcript.accept(message)
-            if (snapshot) onSnapshot({ ...snapshot, finalDelta: transcript.takeFinalDelta() })
+            publish(message)
           }
           if (message.finished || message.error_code) completeClose(message.finished === true && !message.error_code)
           return
@@ -128,8 +152,7 @@ export async function startSttStream(
           }
           return
         }
-        const snapshot = transcript.accept(message)
-        if (snapshot && ready) onSnapshot({ ...snapshot, finalDelta: transcript.takeFinalDelta() })
+        if (ready) publish(message)
         if (message.finished) fail(new Error('Soniox 세션이 끝났습니다. 시작을 눌러 다시 연결하세요.'))
       } catch {
         if (intentional) completeClose(false)
@@ -146,7 +169,12 @@ export async function startSttStream(
       try { socket.send(new Uint8Array(chunk)) }
       catch { fail(new Error('음성 전송에 실패했습니다. 다시 연결하세요.')) }
     },
-    clear() { transcript.clear(); onSnapshot(transcript.snapshot()) },
+    clear() {
+      transcript.clear()
+      translation?.clear()
+      const translated = translation?.snapshot()
+      onSnapshot({ ...transcript.snapshot(), ...(translated && { translation: translated }) })
+    },
     close(finalize = false) {
       if (closing) return closing
       if (intentional || failed) return Promise.resolve(false)

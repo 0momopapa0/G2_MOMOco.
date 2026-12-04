@@ -10,7 +10,7 @@ import { Conversation } from './asr/conversation'
 import { summarizeLocally, type ConversationSummary } from './summary/summary'
 import { requestOpenAiSummary } from './summary/client'
 import { HistoryStore, newSessionId, exportSession, type SessionRecord, type StoragePort } from './history/store'
-import { mountUi, setStatus, setTranscript, setCaption, setControls, setLevel, filterEnabled, setSummary, setSummaryStatus, setHistory, setStorageStatus, setSessionSaved, showExport, setUsage, setUsageStatus } from './ui'
+import { mountUi, setStatus, setTranscript, setCaption, setControls, setLevel, filterEnabled, setSummary, setSummaryStatus, setHistory, setStorageStatus, setSessionSaved, showExport, setUsage, setUsageStatus, setTranslationLanguage } from './ui'
 
 let bridge: EvenAppBridge | undefined
 let ready = false
@@ -30,6 +30,11 @@ let demoTimer: ReturnType<typeof setInterval> | undefined
 let unsubscribe = () => {}
 const filter = new RumbleFilter()
 const conversation = new Conversation()
+const translation = new Conversation()
+let selectedLanguage = ''
+let personalKey = ''
+let captionOptions = { wideSpacing: false, showTimer: true }
+let translationInterim = ''
 let ending = false
 let ended = false
 let summaryText = ''
@@ -120,7 +125,8 @@ function snapshot(): SessionRecord | undefined {
   ensureSession()
   return {
     ...sessionRecord!, updatedAt: Date.now(), transcript: conversation.transcript,
-    truncated: conversation.truncated, ended, summary: currentSummary, notice: summaryNotice, recognitionMs: usage.tick().sessionMs,
+    translation: translation.transcript || undefined,
+    truncated: conversation.truncated || translation.truncated, ended, summary: currentSummary, notice: summaryNotice, recognitionMs: usage.tick().sessionMs,
   }
 }
 async function persistNow(): Promise<boolean> {
@@ -178,6 +184,8 @@ function resetSession() {
   clearDemo()
   cancelSummary()
   conversation.clear()
+  translation.clear()
+  translationInterim = ''
   sessionRecord = undefined
   usage.restoreSession()
   usageNotice = ''
@@ -216,6 +224,7 @@ async function openSession(id: string, mode: 'resume' | 'summary') {
     sessionRecord = record
     usage.restoreSession(record.recognitionMs ?? 0)
     conversation.append(record.transcript)
+    translation.append(record.translation ?? '')
     conversation.truncated = record.truncated
     finalText = tailAtWord(record.transcript, 4000)
     summaryNotice = record.notice
@@ -305,8 +314,34 @@ function display(text: string) {
 function showTranscript() {
   setTranscript(finalText, interimText)
   const view = usage.tick()
-  const prefix = active ? formatDuration(view.sessionMs) + ' | ' + formatDuration(view.remainingMs) + ' left\n' : ''
-  display(prefix + (tailAtWord(`${finalText}${interimText}`.trim(), 240 - prefix.length) || (active ? 'Listening…' : 'Ready. Tap to start.')))
+  const prefix = active && captionOptions.showTimer ? formatDuration(view.sessionMs) + ' | ' + formatDuration(view.remainingMs) + ' left\n' : ''
+  const translated = [translation.transcript, translationInterim.trim()].filter(Boolean).join(' ')
+  const caption = sessionRecord?.targetLanguage && translated ? translated : `${finalText}${interimText}`
+  renderCaption(caption, prefix)
+}
+function renderCaption(caption: string, prefix = '') {
+  const captionText = tailAtWord(caption.trim(), 240 - prefix.length)
+  if (!captionOptions.wideSpacing || !captionText) {
+    display(prefix + (captionText || (active ? 'Listening…' : 'Ready. Tap to start.')))
+    return
+  }
+  const lines: string[] = []
+  for (const paragraph of captionText.split('\n')) {
+    let line = ''
+    let units = 0
+    for (const character of paragraph) {
+      const width = character.codePointAt(0)! > 0x2ff ? 2 : 1
+      if (units + width > 44) {
+        lines.push(line.trim())
+        line = ''
+        units = 0
+      }
+      line += character
+      units += width
+    }
+    if (line.trim()) lines.push(line.trim())
+  }
+  display(prefix + lines.slice(-4).join('\n\n'))
 }
 function clearDemo() { clearInterval(demoTimer); demoTimer = undefined }
 
@@ -323,6 +358,7 @@ async function stop(message = '일시정지 · 시작을 눌러 다시 연결하
   controller = undefined
   clearDemo()
   interimText = ''
+  translationInterim = ''
   setLevel(0)
   refreshControls()
   if (!disposed) void persistNow()
@@ -370,7 +406,10 @@ async function toggle() {
   if (disposed || active || busy || historyBusy) return
   ensureSession()
   usageNotice = ''
+  if (!conversation.transcript) sessionRecord!.targetLanguage = selectedLanguage || undefined
   conversation.startStream()
+  translation.startStream()
+  translationInterim = ''
   clearDemo()
   busy = true
   const id = ++generation
@@ -378,13 +417,15 @@ async function toggle() {
   controller = abortController
   sessionPrefix = finalText
   refreshControls()
-  setStatus('connecting', '영어 음성 인식에 연결 중…')
+  setStatus('connecting', '음성 인식에 연결 중…')
   display('Connecting…')
   try {
     const client = await startSttStream(snapshot => {
       if (generation !== id || disposed) return
       finalText = tailAtWord(sessionPrefix ? `${sessionPrefix.trimEnd()} ${snapshot.finalText.trimStart()}` : snapshot.finalText, 4000)
       if (snapshot.finalDelta) { conversation.append(snapshot.finalDelta); scheduleSave() }
+      if (snapshot.translation?.finalDelta) { translation.append(snapshot.translation.finalDelta); scheduleSave() }
+      translationInterim = snapshot.translation?.interimText ?? ''
       interimText = snapshot.interimText
       if (ending) setTranscript(finalText, interimText)
       else showTranscript()
@@ -393,7 +434,7 @@ async function toggle() {
       if (active && 'sessionExpired' in error) {
         void finishConversation('서버의 세션 제한 시간에 도달하여 자동 종료했습니다.').catch(handleError)
       } else handleError(error)
-    }, abortController.signal, Math.max(1, Math.ceil(allowance.remainingMs / 1000)))
+    }, abortController.signal, Math.max(1, Math.ceil(allowance.remainingMs / 1000)), sessionRecord?.targetLanguage, personalKey || undefined)
     if (generation !== id || disposed) { void client.close(); return }
     stt = client
     startUsage()
@@ -405,7 +446,7 @@ async function toggle() {
     if (!ok) throw new Error('G2 마이크 권한 또는 연결을 확인하세요.')
     busy = false
     refreshControls()
-    setStatus('listening', '듣는 중 · 영어 자막이 실시간으로 표시됩니다.')
+    setStatus('listening', '듣는 중 · 자막이 실시간으로 표시됩니다.')
     showTranscript()
   } catch (error) {
     if (generation === id && !disposed) handleError(error)
@@ -444,6 +485,8 @@ function cancelSummary() {
   setSummaryStatus('', false)
 }
 function refreshControls() {
+  const languageLocked = active || busy || historyBusy || (!ended && Boolean(conversation.transcript))
+  setTranslationLanguage(languageLocked && sessionRecord ? sessionRecord.targetLanguage ?? '' : selectedLanguage, languageLocked)
   setControls(ready && !pendingRecovery && !historyBusy, active, busy || historyBusy, !historyBusy && !ended && (active || busy || Boolean(conversation.transcript)), ending)
   updateHistory()
   renderUsage()
@@ -520,7 +563,15 @@ async function improveSummary() {
   }
 }
 
-mountUi({ toggle: () => { void toggle().catch(handleError) }, finish: () => { void finishConversation().catch(handleError) }, improveSummary: () => { void improveSummary() }, clear, demo: () => { void demo() }, save: () => { void saveSession() }, open: (id, mode) => { void openSession(id, mode) }, remove: id => { void deleteSession(id) }, removeAll: () => { void deleteAllSessions() }, export: id => { void exportRecord(id) }, configureUsage: settings => { void configureUsage(settings) } })
+mountUi({
+  configureCaption: options => { captionOptions = options; showTranscript() },
+  previewCaption: () => {
+    if (active || busy) return
+    const prefix = captionOptions.showTimer ? '00:15 | 29:45 left\n' : ''
+    renderCaption('실시간 자막 미리보기입니다. 줄간격을 바꿔 보세요.\nLive captions will appear here while you listen.', prefix)
+  },
+  setPersonalKey: key => { personalKey = key },
+  selectTranslation: language => { selectedLanguage = language }, toggle: () => { void toggle().catch(handleError) }, finish: () => { void finishConversation().catch(handleError) }, improveSummary: () => { void improveSummary() }, clear, demo: () => { void demo() }, save: () => { void saveSession() }, open: (id, mode) => { void openSession(id, mode) }, remove: id => { void deleteSession(id) }, removeAll: () => { void deleteAllSessions() }, export: id => { void exportRecord(id) }, configureUsage: settings => { void configureUsage(settings) } })
 
 // Browser storage is only for browser demos; native startup replaces it with SDK storage.
 const browserHistoryReady = loadHistory({

@@ -21,6 +21,10 @@ let originalText = ''
 
 interface UiActions {
   toggle: () => void; finish: () => void; improveSummary: () => void; clear: () => void; demo: () => void
+  configureCaption: (options: { wideSpacing: boolean; showTimer: boolean }) => void
+  previewCaption: () => void
+  setPersonalKey: (value: string) => void
+  selectTranslation: (language: string) => void
   configureUsage: (settings: UsageSettings) => void
   save: () => void; open: (id: string, mode: 'resume' | 'summary') => void
   remove: (id: string) => void; removeAll: () => void; export: (id?: string) => void
@@ -33,8 +37,7 @@ export function mountUi(actions: UiActions) {
   historyActions = actions
   document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     <main class="panel">
-      <header><div class="eyebrow">EVEN G2 · LIVE CAPTIONS</div><h1>English STT</h1>
-        <p>들리는 영어를, 눈앞의 영어 자막으로.</p></header>
+      <header><div class="eyebrow">EVEN G2 · LIVE CAPTIONS</div><h1>실시간 자막</h1></header>
       <div id="status" class="status status-connecting" role="status">G2 연결 대기 중…</div>
       <p id="storage-status" role="status" class="storage-status">대화 저장소 확인 중…</p>
       <section id="recovery" class="recovery" hidden aria-label="이전 대화 복구">
@@ -67,7 +70,36 @@ export function mountUi(actions: UiActions) {
         </details>
         <p id="usage-status" role="status">기기 내 추정치이며 실제 청구 시간·금액과 다를 수 있습니다.</p>
       </section>
+      <details class="settings" id="caption-settings">
+        <summary>설정</summary>
+        <fieldset>
+          <legend>Soniox</legend>
+          <label for="soniox-key">API 키</label>
+          <input id="soniox-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="512">
+          <div class="controls">
+            <button id="apply-soniox-key" class="secondary">이 세션에 적용</button>
+            <button id="clear-soniox-key" class="secondary">키 지우기</button>
+          </div>
+          <p id="soniox-key-status" role="status">입력한 키는 앱이 열린 동안 메모리에만 둡니다. HTTP QR 테스트는 PC에서 키를 설정하세요.</p>
+        </fieldset>
+        <fieldset>
+          <legend>안경 자막</legend>
+          <label>자막 언어
+        <select id="translation-language">
+          <option value="">원문</option>
+          <option value="ko">한국어</option><option value="en">영어</option>
+          <option value="ja">일본어</option><option value="zh">중국어</option>
+          <option value="es">스페인어</option><option value="fr">프랑스어</option>
+          <option value="de">독일어</option><option value="vi">베트남어</option>
+          <option value="id">인도네시아어</option><option value="th">태국어</option>
+        </select>
+      </label>
       <label class="filter"><input id="filter" type="checkbox" checked> 저주파 소음 완화 (100 Hz)</label>
+          <label><input id="caption-wide-spacing" type="checkbox"> 줄간격 넓게</label>
+          <label><input id="caption-timer" type="checkbox" checked> 안경에 사용 시간 표시</label>
+          <button id="preview-caption-layout" class="secondary">안경에서 자막 예시 보기</button>
+        </fieldset>
+      </details>
       <label class="level">마이크 입력 <meter id="level" min="0" max="1" value="0"></meter></label>
       <section id="summary" class="summary" hidden aria-labelledby="summary-title">
         <div class="summary-heading"><h2 id="summary-title">대화 요약</h2><span id="summary-source" class="badge"></span></div>
@@ -88,12 +120,12 @@ export function mountUi(actions: UiActions) {
           <button id="copy-summary" class="secondary">요약 복사</button>
           <button id="copy-transcript" class="secondary">대화 복사</button>
         </div>
-        <p class="summary-help">기본 요약은 영어 원문의 핵심 문장을 추립니다. 추가 요약 API 비용은 없습니다.</p>
+        <p class="summary-help">기본 요약은 원문의 핵심 문장을 추립니다. 추가 요약 API 비용은 없습니다.</p>
         <p id="summary-status" role="status" aria-live="polite"></p>
         <div id="copy-fallback" hidden><label for="copy-text">수동 복사용 텍스트</label><textarea id="copy-text" readonly></textarea></div>
         <details id="full-transcript"><summary>요약에 사용한 대화 원문</summary><textarea id="session-text" readonly aria-label="대화 원문"></textarea></details>
       </section>
-      <section><h2>최근 대화</h2><div class="transcript" aria-live="polite"><span id="final"></span><span id="interim"></span></div></section>
+      <section><h2>대화 원문</h2><div class="transcript" aria-live="polite"><span id="final"></span><span id="interim"></span></div></section>
       <section id="history" class="history" aria-labelledby="history-title">
         <div class="summary-heading"><h2 id="history-title">최근 대화 기록</h2><button id="delete-all" class="secondary">전체 삭제</button></div>
         <p>최대 30개 · 임시 기록도 보관됩니다. 중요한 대화는 저장하거나 파일로 내보내세요.</p>
@@ -116,6 +148,32 @@ export function mountUi(actions: UiActions) {
   finalEl = document.querySelector('#final')!
   interimEl = document.querySelector('#interim')!
   captionEl = document.querySelector('#caption')!
+  document.querySelector<HTMLSelectElement>('#translation-language')!.onchange = event => {
+    actions.selectTranslation((event.currentTarget as HTMLSelectElement).value)
+  }
+  const keyInput = document.querySelector<HTMLInputElement>('#soniox-key')!
+  const keyStatus = document.querySelector('#soniox-key-status')!
+  document.querySelector<HTMLButtonElement>('#apply-soniox-key')!.onclick = () => {
+    const key = keyInput.value.trim()
+    if (!/^[!-~]{1,512}$/.test(key)) { keyStatus.textContent = '유효한 API 키를 입력하세요.'; return }
+    if (!window.isSecureContext) {
+      keyInput.value = ''
+      keyStatus.textContent = '앱에서 키를 입력하려면 HTTPS가 필요합니다. HTTP QR 테스트는 PC의 .env.local을 사용하세요.'
+      return
+    }
+    actions.setPersonalKey(key)
+    keyInput.value = ''
+    keyStatus.textContent = '이 앱 세션에 키를 적용했습니다. 다음 인식 시작 시 확인합니다.'
+  }
+  document.querySelector<HTMLButtonElement>('#clear-soniox-key')!.onclick = () => {
+    actions.setPersonalKey('')
+    keyInput.value = ''
+    keyStatus.textContent = '입력한 키를 지웠습니다. 다음 인식은 서버에 설정된 키를 사용합니다.'
+  }
+  const spacing = document.querySelector<HTMLInputElement>('#caption-wide-spacing')!
+  const timer = document.querySelector<HTMLInputElement>('#caption-timer')!
+  spacing.onchange = timer.onchange = () => actions.configureCaption({ wideSpacing: spacing.checked, showTimer: timer.checked })
+  document.querySelector<HTMLButtonElement>('#preview-caption-layout')!.onclick = actions.previewCaption
   toggleEl = document.querySelector('#toggle')!
   finishEl = document.querySelector('#finish')!
   clearEl = document.querySelector('#clear')!
@@ -179,6 +237,10 @@ export function setControls(ready: boolean, active: boolean, busy = false, canEn
   finishEl.disabled = !canEnd || ending
   finishEl.textContent = ending ? '마지막 자막 정리 중…' : '대화 종료'
   demoEl.disabled = active || busy
+  document.querySelector<HTMLButtonElement>('#preview-caption-layout')!.disabled = active || busy
+  document.querySelector<HTMLButtonElement>('#apply-soniox-key')!.disabled = active || busy
+  document.querySelector<HTMLButtonElement>('#clear-soniox-key')!.disabled = active || busy
+  document.querySelector<HTMLInputElement>('#soniox-key')!.disabled = active || busy
   clearEl.disabled = busy || active
 }
 export function setTranscript(finalText: string, interimText: string) {
@@ -188,6 +250,11 @@ export function setTranscript(finalText: string, interimText: string) {
 }
 export function setCaption(text: string) { captionEl.textContent = text }
 export function setLevel(level: number) { levelEl.value = level }
+export function setTranslationLanguage(language: string, locked: boolean) {
+  const select = document.querySelector<HTMLSelectElement>('#translation-language')!
+  select.value = language
+  select.disabled = locked
+}
 export function filterEnabled() { return document.querySelector<HTMLInputElement>('#filter')!.checked }
 
 function renderList(selector: string, heading: string, items: string[]) {
