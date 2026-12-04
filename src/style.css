@@ -50,3 +50,9 @@ body.glasses-preview{background:#050805}
 .usage-settings label{display:grid;gap:8px;font-size:13px;color:#b7cbbb}
 .usage-settings input{width:130px;padding:10px;border:1px solid #4c6553;border-radius:6px;background:#111c15;color:#eef7f0;font:inherit}
 .glasses-preview .panel>#usage{display:block}
+
+.settings { border: 1px solid #344b3c; border-radius: 12px; padding: 14px; }
+.settings summary { cursor: pointer; font-weight: 650; }
+.settings fieldset { display: grid; gap: 10px; border: 1px solid #344b3c; border-radius: 8px; margin: 14px 0 0; padding: 12px; }
+.settings input[type="password"], .settings select { width: 100%; font: inherit; padding: 8px; color: inherit; background: #17231a; border: 1px solid #526758; border-radius: 6px; }
+.settings p { margin: 0; font-size: 13px; color: #a8b6ac; }

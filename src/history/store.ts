@@ -10,6 +10,8 @@ export interface SessionRecord {
   createdAt: number
   updatedAt: number
   transcript: string
+  translation?: string
+  targetLanguage?: string
   truncated: boolean
   ended: boolean
   saved: boolean
@@ -38,6 +40,8 @@ function validRecord(value: unknown): value is SessionRecord {
   const r = value as SessionRecord
   return validId(r.id) && validDate(r.createdAt) && validDate(r.updatedAt)
     && typeof r.transcript === 'string' && r.transcript.length <= 100000
+    && (r.translation === undefined || (typeof r.translation === 'string' && r.translation.length <= 100000))
+    && (r.targetLanguage === undefined || (typeof r.targetLanguage === 'string' && /^[a-z]{2}$/.test(r.targetLanguage)))
     && ['truncated', 'ended', 'saved'].every(key => typeof (r as unknown as Record<string, unknown>)[key] === 'boolean')
     && (r.recognitionMs === undefined || (Number.isFinite(r.recognitionMs) && r.recognitionMs >= 0))
     && typeof r.notice === 'string' && r.notice.length <= 4000
@@ -55,10 +59,11 @@ export function newSessionId(): string { return crypto.randomUUID() }
 export function exportSession(record: SessionRecord): string {
   const summary = record.summary
   return [
-    'English STT', '인식 시간(초): ' + Math.floor((record.recognitionMs ?? 0) / 1000), '시작: ' + new Date(record.createdAt).toISOString(),
+    'G2 Live Captions', '인식 시간(초): ' + Math.floor((record.recognitionMs ?? 0) / 1000), '시작: ' + new Date(record.createdAt).toISOString(),
     '상태: ' + (record.ended ? '종료' : '미종료 · 확정된 자막만 포함'),
     record.truncated ? '기록 한도를 넘어 최근 100,000자만 포함합니다.' : '',
     '\n대화 원문\n' + record.transcript,
+    record.translation ? '\n번역 (' + (record.targetLanguage ?? '') + ')\n' + record.translation : '',
     summary ? '\n요약 (' + (summary.source === 'openai' ? 'OpenAI' : '무료 문장 추출') + ')\n' +
       [summary.overview, ...summary.highlights, ...summary.decisions.map(x => '결정: ' + x),
         ...summary.actions.map(x => '할 일: ' + x)].join('\n') : '',

@@ -1,4 +1,4 @@
-export interface SttSnapshot { finalText: string; interimText: string; finalDelta?: string }
+export interface SttSnapshot { finalText: string; interimText: string; finalDelta?: string; translation?: SttSnapshot }
 
 export function tailAtWord(text: string, limit: number): string {
   if (text.length <= limit) return text
@@ -15,13 +15,15 @@ export class Transcript {
   private finalText = ''
   private interimText = ''
   private finalDelta = ''
+  private readonly translated: boolean
+  constructor(translated = false) { this.translated = translated }
   accept(message: { tokens?: SonioxToken[] }): SttSnapshot | null {
     if (!Array.isArray(message.tokens)) return null
     let interim = ''
     this.finalDelta = ''
     for (const token of message.tokens) {
       if (typeof token?.text !== 'string' || typeof token.is_final !== 'boolean') throw new Error('Invalid Soniox token')
-      if (token.translation_status === 'translation') continue
+      if ((token.translation_status === 'translation') !== this.translated && !(this.translated && token.text === '<end>')) continue
       // Control tokens are not words. Never render <end>/<fin> on the lenses.
       if (/^<[^>]+>$/.test(token.text)) {
         if (token.is_final && token.text === '<end>' && this.finalText && !/\s$/.test(this.finalText)) { this.finalText += '\n'; this.finalDelta += '\n' }

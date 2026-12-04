@@ -25,9 +25,9 @@ function setup(t) {
   }
   t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({ api_key: 'snx_temp_test', expires_at: '2030-01-01T00:00:00Z' }) }))
   t.mock.property(globalThis, 'WebSocket', FakeSocket)
-  const pending = async (snapshots = [], errors = []) => {
+  const pending = async (snapshots = [], errors = [], targetLanguage) => {
     const controller = new AbortController()
-    const promise = startSttStream(value => snapshots.push(value), error => errors.push(error), controller.signal)
+    const promise = startSttStream(value => snapshots.push(value), error => errors.push(error), controller.signal, undefined, targetLanguage)
     await new Promise(resolve => setImmediate(resolve))
     const socket = FakeSocket.instance
     t.after(() => { controller.abort(); socket.close() })
@@ -55,8 +55,9 @@ test('Soniox config uses temporary-key protocol; capture waits for accepted stre
   assert.equal(config.audio_format, 'pcm_s16le')
   assert.equal(config.sample_rate, 16000)
   assert.equal(config.num_channels, 1)
-  assert.deepEqual(config.language_hints, ['en'])
-  assert.equal(config.language_hints_strict, true)
+  assert.equal(config.language_hints, undefined)
+  assert.equal(config.enable_language_identification, true)
+  assert.equal(config.translation, undefined)
   assert.equal(config.enable_endpoint_detection, true)
   assert.equal(config.api_key, undefined)
   await Promise.resolve()
@@ -184,4 +185,24 @@ test('end-and-summarize drains final tokens and reports complete versus interrup
   const pending = interrupted.client.close(true)
   interrupted.socket.close()
   assert.equal(await pending, false)
+})
+
+test('one-way translation separates original and translated tokens through finalization', async t => {
+  const snapshots = []
+  const { socket, promise } = await setup(t).pending(snapshots, [], 'ko')
+  socket.open()
+  assert.deepEqual(JSON.parse(socket.sent[0]).translation, { type: 'one_way', target_language: 'ko' })
+  socket.message({ type: 'pong', id: 1 })
+  const client = await promise
+  socket.message({ tokens: [
+    { text: 'Hello.', is_final: true, translation_status: 'original' },
+    { text: '안녕', is_final: false, translation_status: 'translation' },
+  ] })
+  assert.equal(snapshots.at(-1).finalDelta, 'Hello.')
+  assert.equal(snapshots.at(-1).translation.interimText, '안녕')
+  const closed = client.close(true)
+  socket.message({ tokens: [{ text: '안녕하세요.', is_final: true, translation_status: 'translation' }], finished: true })
+  assert.equal(await closed, true)
+  assert.equal(snapshots.at(-1).finalDelta, '')
+  assert.equal(snapshots.at(-1).translation.finalDelta, '안녕하세요.')
 })
